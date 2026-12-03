@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { summarizePMF, type AdvancedDamageConfig } from "./damage";
 import {
+  applyTriggerProbability,
   combineTurnPMFs,
+  entryTriggerProbability,
+  computeKillStats,
   describeTurnEntry,
   evaluateTurnEntry,
   parseStoredTurn,
@@ -133,5 +136,71 @@ describe("parseStoredTurn", () => {
     expect(parseStoredTurn(null)).toEqual([]);
     expect(parseStoredTurn("{not json")).toEqual([]);
     expect(parseStoredTurn('{"a":1}')).toEqual([]);
+  });
+});
+
+describe("computeKillStats", () => {
+  it("is deterministic for a fixed damage turn", () => {
+    const pmf = new Map([[10, 1]]);
+    const s = computeKillStats(pmf, 25);
+    expect(s.expectedTurns).toBeCloseTo(3, 9);
+    expect(s.pKill3).toBeCloseTo(1, 9);
+    expect(s.pKill5).toBeCloseTo(1, 9);
+    expect(computeKillStats(pmf, 40).pKill3).toBeCloseTo(0, 9);
+    expect(computeKillStats(pmf, 40).pKill5).toBeCloseTo(1, 9);
+  });
+
+  it("matches the geometric distribution for a 50% one-shot", () => {
+    const pmf = new Map([[0, 0.5], [10, 0.5]]);
+    const s = computeKillStats(pmf, 10);
+    expect(s.expectedTurns).toBeCloseTo(2, 6);
+    expect(s.pKill3).toBeCloseTo(1 - 0.5 ** 3, 9);
+    expect(s.pKill5).toBeCloseTo(1 - 0.5 ** 5, 9);
+  });
+
+  it("reports infinity when no damage is ever dealt", () => {
+    const s = computeKillStats(new Map([[0, 1]]), 10);
+    expect(s.expectedTurns).toBe(Infinity);
+    expect(s.pKill3).toBe(0);
+    expect(s.pKill5).toBe(0);
+  });
+});
+
+describe("reaction trigger probability", () => {
+  it("treats entries as always happening unless they are reactions", () => {
+    expect(entryTriggerProbability({})).toBe(1);
+    expect(entryTriggerProbability({ timing: "action", triggerPercent: 20 })).toBe(1);
+    expect(entryTriggerProbability({ timing: "reaction", triggerPercent: 25 })).toBe(0.25);
+    expect(entryTriggerProbability({ timing: "reaction", triggerPercent: 250 })).toBe(1);
+  });
+
+  it("scales the mean and keeps total probability at 1", () => {
+    const r = evaluateTurnEntry({ kind: "basic", expression: "2d6 + 2" });
+    if (!r.ok) throw new Error("bad setup");
+    const weighted = applyTriggerProbability(r.pmf, 0.3);
+    const s = summarizePMF(weighted);
+    expect(s.mean).toBeCloseTo(r.mean * 0.3, 9);
+    expect(s.chanceNonZero).toBeCloseTo(0.3, 9);
+    expect(Array.from(weighted.values()).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+  });
+
+  it("feeds into kill stats", () => {
+    const weighted = applyTriggerProbability(new Map([[10, 1]]), 0.5);
+    const s = computeKillStats(weighted, 10);
+    expect(s.expectedTurns).toBeCloseTo(2, 6);
+    expect(s.pKill3).toBeCloseTo(0.875, 9);
+  });
+
+  it("round-trips reaction settings through storage", () => {
+    const entries: TurnEntry[] = [
+      {
+        id: "r",
+        label: "Reactive Strike",
+        config: { kind: "advanced", config: strike },
+        timing: "reaction",
+        triggerPercent: 40,
+      },
+    ];
+    expect(parseStoredTurn(JSON.stringify(entries))).toEqual(entries);
   });
 });

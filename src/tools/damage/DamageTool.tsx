@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Dices } from "lucide-react";
+import { ArrowDown, ArrowLeft, Dices, Info } from "lucide-react";
 import {
   buildExpressionPMF,
   computeAdvancedDamage,
@@ -57,6 +57,37 @@ function loadStoredTurn(): TurnEntry[] {
 
 function newEntryId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function StepHeading({
+  step,
+  title,
+  description,
+}: {
+  step: number;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-crimson-600 text-sm font-bold text-white dark:bg-gold-500 dark:text-zinc-950">
+        {step}
+      </span>
+      <div className="min-w-0">
+        <h2 className="text-xl font-bold tracking-tight text-stone-900 dark:text-zinc-50">
+          {title}
+        </h2>
+        <p className="text-xs text-stone-500 dark:text-zinc-400">{description}</p>
+      </div>
+      <span className="hidden h-px flex-1 bg-stone-200 dark:bg-zinc-800 sm:block" />
+    </div>
+  );
+}
+
+function scrollToTurnBuilder() {
+  document
+    .getElementById("turn-builder")
+    ?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function parseIntParam(
@@ -359,6 +390,69 @@ export default function DamageTool() {
           </div>
         </div>
       </div>
+
+      {/* How-to */}
+      <details
+        open
+        className="group rounded-xl border border-crimson-600/20 dark:border-gold-500/20 bg-crimson-600/5 dark:bg-gold-500/5 p-4"
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold text-crimson-700 dark:text-gold-400">
+          <Info className="h-4 w-4" />
+          How to use the Turn Builder
+          <span className="ml-auto text-xs font-normal text-stone-500 dark:text-zinc-400 group-open:hidden">
+            show
+          </span>
+          <span className="ml-auto hidden text-xs font-normal text-stone-500 dark:text-zinc-400 group-open:inline">
+            hide
+          </span>
+        </summary>
+        <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-sm text-stone-700 dark:text-zinc-300 marker:font-semibold">
+          <li>
+            <strong>Calculate one action</strong> in Step 1: enter a dice
+            expression, or set up a Strike or Basic Save in Advanced mode.
+          </li>
+          <li>
+            Click <strong>Add to Turn Builder</strong> to save it to your turn.
+            Repeat for every Strike, spell or other damage source you use in a
+            round.
+          </li>
+          <li>
+            In Step 2, mark each entry as an <strong>Action</strong> (always
+            happens) or a <strong>Reaction</strong> (set the chance it gets
+            triggered each round).
+          </li>
+          <li>
+            Optionally enter the <strong>Enemy HP</strong> to see turns to kill
+            (TTK), P(K3) and P(K5), assuming you repeat the same turn each
+            round.
+          </li>
+          <li>
+            Click <strong>Plot Turn</strong> for the combined damage
+            distribution of the whole turn.
+          </li>
+        </ol>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={scrollToTurnBuilder}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-crimson-600/30 dark:border-gold-500/30 px-3 py-1.5 text-xs font-semibold text-crimson-700 dark:text-gold-400 hover:bg-crimson-600/10 dark:hover:bg-gold-500/10 transition-colors cursor-pointer"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            Jump to Turn Builder
+          </button>
+          <span className="text-[11px] text-stone-500 dark:text-zinc-400">
+            Your turn is saved in this browser, so it survives a refresh.
+          </span>
+        </div>
+      </details>
+
+      {/* Step 1: Action Calculator */}
+      <section className="space-y-4" aria-label="Action calculator">
+      <StepHeading
+        step={1}
+        title="Action Calculator"
+        description="Work out the damage of a single action."
+      />
 
       {/* Mode Switcher */}
       <div
@@ -1039,14 +1133,32 @@ export default function DamageTool() {
           </div>
         </div>
       )}
+      </section>
 
+      {/* Step 2: Turn Builder */}
+      <section
+        id="turn-builder"
+        className="scroll-mt-20 space-y-4 border-t-2 border-dashed border-stone-300 dark:border-zinc-700 pt-8 mt-10"
+        aria-label="Turn builder"
+      >
+      <StepHeading
+        step={2}
+        title="Turn Builder"
+        description="Combine the actions you've added into one turn."
+      />
       <TurnBuilder
         entries={turnEntries}
         onRemove={(id) =>
           setTurnEntries((prev) => prev.filter((e) => e.id !== id))
         }
+        onUpdate={(id, patch) =>
+          setTurnEntries((prev) =>
+            prev.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+          )
+        }
         onClear={() => setTurnEntries([])}
       />
+      </section>
     </div>
   );
 }
