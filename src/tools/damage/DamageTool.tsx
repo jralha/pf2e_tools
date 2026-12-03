@@ -12,6 +12,13 @@ import {
 import { ShareLinkButton } from "../../components/ShareLinkButton";
 import { CopyImageButton } from "../../components/CopyImageButton";
 import { DamageHistogram, type HistogramSeries } from "./DamageHistogram";
+import { AddToTurnButton, TurnBuilder } from "./TurnBuilder";
+import {
+  describeTurnEntry,
+  parseStoredTurn,
+  type TurnEntry,
+  type TurnEntryConfig,
+} from "../../lib/pf2e/turn";
 
 type CalcMode = "basic" | "advanced";
 
@@ -37,6 +44,20 @@ const FATAL_OPTIONS: readonly { label: string; value: 0 | 8 | 10 | 12 }[] = [
   { label: "Fatal d10", value: 10 },
   { label: "Fatal d12", value: 12 },
 ];
+
+const TURN_STORAGE_KEY = "pf2e-tools:damage-turn-builder";
+
+function loadStoredTurn(): TurnEntry[] {
+  try {
+    return parseStoredTurn(localStorage.getItem(TURN_STORAGE_KEY));
+  } catch {
+    return [];
+  }
+}
+
+function newEntryId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 function parseIntParam(
   raw: string | null,
@@ -99,6 +120,45 @@ export default function DamageTool() {
     parseIntParam(searchParams.get("rs"), 0, 100, 0),
   );
   const [hideZeroBar, setHideZeroBar] = useState<boolean>(false);
+
+  // Turn Builder state (kept in browser storage so a refresh doesn't wipe it)
+  const [turnEntries, setTurnEntries] = useState<TurnEntry[]>(loadStoredTurn);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify(turnEntries));
+    } catch {
+      // Storage unavailable (private mode, blocked); the turn still works in-memory.
+    }
+  }, [turnEntries]);
+
+  const addToTurn = (config: TurnEntryConfig) => {
+    setTurnEntries((prev) => [
+      ...prev,
+      { id: newEntryId(), label: describeTurnEntry(config), config },
+    ]);
+  };
+
+  const addBasicToTurn = () =>
+    addToTurn({ kind: "basic", expression: basicExpr });
+
+  const addAdvancedToTurn = () =>
+    addToTurn({
+      kind: "advanced",
+      config: {
+        resolution,
+        probMode,
+        rollModifier,
+        targetDC,
+        extraRollMod,
+        rawProbPercent,
+        baseExpression: advBaseExpr,
+        critExtraExpression: critExtraExpr,
+        fatalDie,
+        weakness,
+        resistance,
+      },
+    });
 
   // Sync URL params
   useEffect(() => {
@@ -381,13 +441,16 @@ export default function DamageTool() {
 
             {basicResult.ok && (
               <div className="rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-5 shadow-xs space-y-4">
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
-                    Average Damage
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-zinc-400">
+                      Average Damage
+                    </div>
+                    <div className="mt-1 text-4xl font-bold tabular-nums text-crimson-700 dark:text-gold-400">
+                      {basicResult.summary.mean.toFixed(2)}
+                    </div>
                   </div>
-                  <div className="mt-1 text-4xl font-bold tabular-nums text-crimson-700 dark:text-gold-400">
-                    {basicResult.summary.mean.toFixed(2)}
-                  </div>
+                  <AddToTurnButton onAdd={addBasicToTurn} />
                 </div>
                 <div className="grid grid-cols-3 gap-3 pt-3 border-t border-stone-100 dark:border-zinc-800 text-xs">
                   <div>
@@ -882,6 +945,9 @@ export default function DamageTool() {
                           avg per {resolution === "attack" ? "Strike" : "Save"}
                         </span>
                       </div>
+                      <div className="mt-2">
+                        <AddToTurnButton onAdd={addAdvancedToTurn} />
+                      </div>
                     </div>
 
                     <div className="text-right text-xs text-stone-600 dark:text-zinc-400 space-y-0.5 tabular-nums">
@@ -973,6 +1039,14 @@ export default function DamageTool() {
           </div>
         </div>
       )}
+
+      <TurnBuilder
+        entries={turnEntries}
+        onRemove={(id) =>
+          setTurnEntries((prev) => prev.filter((e) => e.id !== id))
+        }
+        onClear={() => setTurnEntries([])}
+      />
     </div>
   );
 }

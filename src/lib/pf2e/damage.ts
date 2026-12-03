@@ -350,6 +350,8 @@ export interface AdvancedDamageResult {
   ok: true;
   degrees: DegreesOfSuccess;
   overall: DistributionSummary;
+  /** Full damage distribution across all degrees of success. */
+  overallPMF: PMF;
   /** Weighted PMF per degree of success (values already multiplied by degree probability). */
   weightedByDegree: Record<OutcomeKey, PMF>;
   onHitMean: number;
@@ -458,6 +460,7 @@ export function computeAdvancedDamage(
       ok: true,
       degrees,
       overall: summarizePMF(overallPMF),
+      overallPMF,
       weightedByDegree,
       onHitMean: summarizePMF(normalDist).mean,
       onCritMean: summarizePMF(critDist).mean,
@@ -495,6 +498,7 @@ export function computeAdvancedDamage(
     ok: true,
     degrees,
     overall: summarizePMF(overallPMF),
+    overallPMF,
     weightedByDegree,
     onHitMean: summarizePMF(normalDist).mean,
     onCritMean: summarizePMF(critDist).mean,
