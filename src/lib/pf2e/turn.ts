@@ -17,10 +17,38 @@ export type TurnEntryConfig =
   | { kind: "basic"; expression: string }
   | { kind: "advanced"; config: AdvancedDamageConfig };
 
+export type TurnEntryTiming = "action" | "reaction";
+
+export const DEFAULT_REACTION_TRIGGER_PERCENT = 50;
+
 export interface TurnEntry {
   id: string;
   label: string;
   config: TurnEntryConfig;
+  /** Defaults to "action" (always happens). */
+  timing?: TurnEntryTiming;
+  /** 0-100; chance a reaction is triggered each round. Only used for reactions. */
+  triggerPercent?: number;
+}
+
+/** Probability (0-1) that this entry's damage happens in a given round. */
+export function entryTriggerProbability(
+  entry: Pick<TurnEntry, "timing" | "triggerPercent">,
+): number {
+  if (entry.timing !== "reaction") return 1;
+  const pct = entry.triggerPercent ?? DEFAULT_REACTION_TRIGGER_PERCENT;
+  if (!Number.isFinite(pct)) return 0;
+  return Math.max(0, Math.min(100, pct)) / 100;
+}
+
+/** Mixes a damage distribution with "no damage" at (1 - probability). */
+export function applyTriggerProbability(pmf: PMF, probability: number): PMF {
+  if (probability >= 1) return pmf;
+  const out: PMF = new Map();
+  const p = Math.max(0, probability);
+  for (const [v, pr] of pmf) out.set(v, pr * p);
+  out.set(0, (out.get(0) ?? 0) + (1 - p));
+  return out;
 }
 
 export type EntryEvaluation =
@@ -44,6 +72,76 @@ export function combineTurnPMFs(pmfs: readonly PMF[]): PMF {
   let total: PMF = new Map([[0, 1]]);
   for (const pmf of pmfs) total = convolvePMF(total, pmf);
   return total;
+}
+
+// ---------------------------------------------------------------------------
+// Kill statistics: repeat the same turn until cumulative damage >= enemy HP.
+// ---------------------------------------------------------------------------
+
+export interface KillStats {
+  /** Expected number of turns to kill (E[T]); Infinity if the enemy can't die. */
+  expectedTurns: number;
+  /** P(kill within 3 turns) */
+  pKill3: number;
+  /** P(kill within 5 turns) */
+  pKill5: number;
+}
+
+const KILL_MAX_TURNS = 2000;
+const KILL_TAIL_EPSILON = 1e-10;
+
+/**
+ * Assumes each turn deals an independent copy of `turnPMF`. Tracks only the
+ * damage distribution of still-alive outcomes (cumulative damage < hp), so
+ * P(alive after n turns) is that sub-distribution's total mass, and
+ * E[T] = sum over n >= 0 of P(alive after n turns).
+ */
+export function computeKillStats(turnPMF: PMF, hp: number): KillStats {
+  if (!Number.isFinite(hp) || hp <= 0) {
+    return { expectedTurns: 0, pKill3: 1, pKill5: 1 };
+  }
+
+  // Negative totals (e.g. "1d4 - 5") can't heal the enemy.
+  const step: PMF = new Map();
+  for (const [v, p] of turnPMF) {
+    const dmg = Math.max(0, v);
+    step.set(dmg, (step.get(dmg) ?? 0) + p);
+  }
+
+  let alive: PMF = new Map([[0, 1]]);
+  let expectedTurns = 0; // accumulates P(alive after n turns), n = 0, 1, ...
+  let pKill3 = 0;
+  let pKill5 = 0;
+  let aliveMass = 1;
+
+  for (let n = 0; n < KILL_MAX_TURNS; n++) {
+    expectedTurns += aliveMass;
+    if (n === 3) pKill3 = 1 - aliveMass;
+    if (n === 5) pKill5 = 1 - aliveMass;
+
+    const next: PMF = new Map();
+    for (const [va, pa] of alive) {
+      for (const [vb, pb] of step) {
+        const sum = va + vb;
+        if (sum >= hp) continue; // killed; no longer tracked
+        next.set(sum, (next.get(sum) ?? 0) + pa * pb);
+      }
+    }
+    alive = next;
+    aliveMass = 0;
+    for (const p of alive.values()) aliveMass += p;
+
+    if (aliveMass < KILL_TAIL_EPSILON && n >= 5) {
+      return { expectedTurns, pKill3, pKill5 };
+    }
+  }
+
+  // Still alive after the cap: treat as effectively unkillable.
+  return {
+    expectedTurns: Number.POSITIVE_INFINITY,
+    pKill3: pKill3 || 1 - aliveMass,
+    pKill5: pKill5 || 1 - aliveMass,
+  };
 }
 
 function signed(n: number): string {
@@ -149,11 +247,19 @@ export function parseStoredTurn(json: string | null): TurnEntry[] {
     if (typeof e.id !== "string" || typeof e.label !== "string") continue;
     const cfg = e.config as Record<string, unknown> | undefined;
     if (!cfg || typeof cfg !== "object") continue;
+    const timing =
+      e.timing === "reaction" && isFiniteNumber(e.triggerPercent)
+        ? {
+            timing: "reaction" as const,
+            triggerPercent: Math.max(0, Math.min(100, e.triggerPercent)),
+          }
+        : {};
     if (cfg.kind === "basic" && typeof cfg.expression === "string") {
       out.push({
         id: e.id,
         label: e.label,
         config: { kind: "basic", expression: cfg.expression },
+        ...timing,
       });
     } else if (cfg.kind === "advanced") {
       const adv = parseAdvancedConfig(cfg.config);
@@ -162,6 +268,7 @@ export function parseStoredTurn(json: string | null): TurnEntry[] {
           id: e.id,
           label: e.label,
           config: { kind: "advanced", config: adv },
+          ...timing,
         });
       }
     }

@@ -2,9 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChartColumn, Check, ListPlus, Trash2, X } from "lucide-react";
 import { summarizePMF, type DistributionSummary } from "../../lib/pf2e/damage";
 import {
+  applyTriggerProbability,
   combineTurnPMFs,
+  computeKillStats,
+  DEFAULT_REACTION_TRIGGER_PERCENT,
+  entryTriggerProbability,
   evaluateTurnEntry,
   type TurnEntry,
+  type TurnEntryTiming,
 } from "../../lib/pf2e/turn";
 import { DamageHistogram } from "./DamageHistogram";
 
@@ -51,6 +56,10 @@ export function AddToTurnButton({ onAdd, disabled }: AddToTurnButtonProps) {
 interface TurnBuilderProps {
   entries: readonly TurnEntry[];
   onRemove: (id: string) => void;
+  onUpdate: (
+    id: string,
+    patch: { timing?: TurnEntryTiming; triggerPercent?: number },
+  ) => void;
   onClear: () => void;
 }
 
@@ -61,29 +70,59 @@ interface PlottedTurn {
 }
 
 function signatureOf(entries: readonly TurnEntry[]): string {
-  return entries.map((e) => e.id).join("|");
+  return entries
+    .map((e) => `${e.id}:${e.timing ?? "action"}:${entryTriggerProbability(e)}`)
+    .join("|");
 }
 
-export function TurnBuilder({ entries, onRemove, onClear }: TurnBuilderProps) {
+export function TurnBuilder({
+  entries,
+  onRemove,
+  onUpdate,
+  onClear,
+}: TurnBuilderProps) {
   const [plotted, setPlotted] = useState<PlottedTurn | null>(null);
   const [hideZero, setHideZero] = useState(false);
+  const [enemyHpInput, setEnemyHpInput] = useState("");
 
   const evaluations = useMemo(
-    () => entries.map((e) => ({ entry: e, result: evaluateTurnEntry(e.config) })),
+    () =>
+      entries.map((e) => {
+        const result = evaluateTurnEntry(e.config);
+        const trigger = entryTriggerProbability(e);
+        // Reactions only deal damage when triggered; fold that into the PMF.
+        const weighted = result.ok
+          ? {
+              pmf: applyTriggerProbability(result.pmf, trigger),
+              mean: result.mean * trigger,
+            }
+          : null;
+        return { entry: e, result, trigger, weighted };
+      }),
     [entries],
   );
 
-  const validCount = evaluations.filter((e) => e.result.ok).length;
+  const validCount = evaluations.filter((e) => e.weighted).length;
   const expectedTotal = evaluations.reduce(
-    (sum, e) => sum + (e.result.ok ? e.result.mean : 0),
+    (sum, e) => sum + (e.weighted ? e.weighted.mean : 0),
     0,
   );
+
+  const enemyHp = enemyHpInput.trim() === "" ? NaN : Math.floor(Number(enemyHpInput));
+  const hasEnemyHp = Number.isFinite(enemyHp) && enemyHp > 0;
+
+  const killStats = useMemo(() => {
+    if (!hasEnemyHp) return null;
+    const pmfs = evaluations.flatMap((e) => (e.weighted ? [e.weighted.pmf] : []));
+    if (pmfs.length === 0) return null;
+    return computeKillStats(combineTurnPMFs(pmfs), enemyHp);
+  }, [evaluations, hasEnemyHp, enemyHp]);
 
   const currentSignature = signatureOf(entries);
   const isStale = plotted !== null && plotted.signature !== currentSignature;
 
   const handlePlot = () => {
-    const pmfs = evaluations.flatMap((e) => (e.result.ok ? [e.result.pmf] : []));
+    const pmfs = evaluations.flatMap((e) => (e.weighted ? [e.weighted.pmf] : []));
     setPlotted({
       signature: currentSignature,
       summary: summarizePMF(combineTurnPMFs(pmfs)),
@@ -97,15 +136,15 @@ export function TurnBuilder({ entries, onRemove, onClear }: TurnBuilderProps) {
   };
 
   return (
-    <section className="rounded-xl border border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-5 shadow-xs space-y-5">
+    <section className="rounded-xl border border-stone-200 border-t-4 border-t-crimson-600 dark:border-zinc-800 dark:border-t-gold-500 bg-stone-50/60 dark:bg-zinc-900/70 p-5 shadow-xs space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-stone-900 dark:text-zinc-100">
-            Turn Builder
+            Turn Summary
           </h2>
           <p className="text-xs text-stone-500 dark:text-zinc-400">
-            Add damage instances from the calculator above, then plot the
-            combined damage for the whole turn.
+            Everything you add from Step 1 shows up here. Plot the combined
+            damage for the whole turn.
           </p>
         </div>
 
@@ -132,40 +171,164 @@ export function TurnBuilder({ entries, onRemove, onClear }: TurnBuilderProps) {
       ) : (
         <>
           <ol className="divide-y divide-stone-100 dark:divide-zinc-800 rounded-lg border border-stone-200 dark:border-zinc-800">
-            {evaluations.map(({ entry, result }, idx) => (
-              <li
-                key={entry.id}
-                className="flex items-center gap-3 px-3 py-2 text-sm"
-              >
-                <span className="w-5 shrink-0 text-xs tabular-nums text-stone-400 dark:text-zinc-500">
-                  {idx + 1}.
-                </span>
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-stone-800 dark:text-zinc-200">
-                  {entry.label}
-                </span>
-                {result.ok ? (
-                  <span className="shrink-0 text-xs tabular-nums text-stone-600 dark:text-zinc-400">
-                    avg{" "}
-                    <strong className="text-stone-900 dark:text-zinc-100">
-                      {result.mean.toFixed(2)}
-                    </strong>
-                  </span>
-                ) : (
-                  <span className="shrink-0 text-xs text-crimson-600 dark:text-crimson-400">
-                    invalid
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onRemove(entry.id)}
-                  aria-label={`Remove ${entry.label}`}
-                  className="shrink-0 rounded p-1 text-stone-400 hover:bg-stone-100 hover:text-crimson-600 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-gold-400 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
+            {evaluations.map(({ entry, result, weighted, trigger }, idx) => {
+              const isReaction = entry.timing === "reaction";
+              const pct = Math.round(trigger * 100);
+              return (
+                <li key={entry.id} className="px-3 py-2 text-sm space-y-2">
+                  <div className="flex items-center gap-3">
+                    <span className="w-5 shrink-0 text-xs tabular-nums text-stone-400 dark:text-zinc-500">
+                      {idx + 1}.
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-stone-800 dark:text-zinc-200">
+                      {entry.label}
+                    </span>
+                    {result.ok && weighted ? (
+                      <span className="shrink-0 text-xs tabular-nums text-stone-600 dark:text-zinc-400">
+                        avg{" "}
+                        <strong className="text-stone-900 dark:text-zinc-100">
+                          {weighted.mean.toFixed(2)}
+                        </strong>
+                        {isReaction && (
+                          <span className="ml-1 text-stone-400 dark:text-zinc-500">
+                            ({result.mean.toFixed(2)} if triggered)
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-xs text-crimson-600 dark:text-crimson-400">
+                        invalid
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRemove(entry.id)}
+                      aria-label={`Remove ${entry.label}`}
+                      className="shrink-0 rounded p-1 text-stone-400 hover:bg-stone-100 hover:text-crimson-600 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-gold-400 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 pl-8">
+                    <div
+                      className="inline-flex rounded-md border border-stone-200 dark:border-zinc-700 overflow-hidden text-[11px]"
+                      role="group"
+                      aria-label={`Timing for ${entry.label}`}
+                    >
+                      {(["action", "reaction"] as const).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          aria-pressed={(entry.timing ?? "action") === t}
+                          onClick={() =>
+                            onUpdate(entry.id, {
+                              timing: t,
+                              ...(t === "reaction" &&
+                              entry.triggerPercent === undefined
+                                ? { triggerPercent: DEFAULT_REACTION_TRIGGER_PERCENT }
+                                : {}),
+                            })
+                          }
+                          className={`px-2.5 py-1 font-medium capitalize cursor-pointer ${
+                            (entry.timing ?? "action") === t
+                              ? "bg-stone-800 text-white dark:bg-zinc-200 dark:text-zinc-950"
+                              : "bg-stone-50 text-stone-600 dark:bg-zinc-950 dark:text-zinc-400"
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+
+                    {isReaction && (
+                      <div className="flex min-w-48 flex-1 items-center gap-2 rounded-md border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 px-2.5 py-1">
+                        <label
+                          htmlFor={`trigger-${entry.id}`}
+                          className="shrink-0 text-[11px] font-medium text-stone-600 dark:text-zinc-400"
+                        >
+                          Trigger chance
+                        </label>
+                        <input
+                          id={`trigger-${entry.id}`}
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={pct}
+                          onChange={(e) =>
+                            onUpdate(entry.id, {
+                              triggerPercent: Number(e.target.value),
+                            })
+                          }
+                          className="min-w-0 flex-1 accent-crimson-600 dark:accent-gold-400 cursor-pointer"
+                        />
+                        <span className="w-9 shrink-0 text-right text-xs font-semibold tabular-nums text-crimson-700 dark:text-gold-400">
+                          {pct}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
+
+          <div className="rounded-lg border border-stone-200 dark:border-zinc-800 p-3 space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label
+                htmlFor="enemy-hp"
+                className="text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Enemy HP
+              </label>
+              <input
+                id="enemy-hp"
+                type="number"
+                min={1}
+                max={1000}
+                inputMode="numeric"
+                value={enemyHpInput}
+                onChange={(e) => setEnemyHpInput(e.target.value)}
+                placeholder="e.g. 120"
+                className="w-28 rounded-lg border border-stone-300 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-950 px-3 py-1.5 text-sm tabular-nums text-stone-900 dark:text-zinc-100"
+              />
+              <span className="text-[11px] text-stone-500 dark:text-zinc-400">
+                Optional. Assumes this turn repeats every round.
+              </span>
+            </div>
+
+            {killStats && (
+              <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
+                <div>
+                  <span className="block text-stone-500 dark:text-zinc-400">
+                    TTK (turns to kill)
+                  </span>
+                  <strong className="text-sm text-crimson-700 dark:text-gold-400">
+                    {Number.isFinite(killStats.expectedTurns)
+                      ? killStats.expectedTurns.toFixed(2)
+                      : "∞"}
+                  </strong>
+                </div>
+                <div>
+                  <span className="block text-stone-500 dark:text-zinc-400">
+                    P(K3) · kill within 3 turns
+                  </span>
+                  <strong className="text-sm text-stone-900 dark:text-zinc-100">
+                    {(killStats.pKill3 * 100).toFixed(1)}%
+                  </strong>
+                </div>
+                <div>
+                  <span className="block text-stone-500 dark:text-zinc-400">
+                    P(K5) · kill within 5 turns
+                  </span>
+                  <strong className="text-sm text-stone-900 dark:text-zinc-100">
+                    {(killStats.pKill5 * 100).toFixed(1)}%
+                  </strong>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
